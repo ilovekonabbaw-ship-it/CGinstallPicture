@@ -10,6 +10,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-storage-compat.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 body { font-family: 'Sarabun', sans-serif; background: #F5F7FA; color: #2C2C2A; font-size: 15px; line-height: 1.5; }
@@ -201,6 +202,7 @@ table tr:hover td { background: #FAFBFD; }
       <div class="tab" data-tab="cg">👥 จัดการ CG</div>
       <div class="tab" data-tab="elderly">👴 จัดการผู้สูงอายุ</div>
       <div class="tab" data-tab="report">📄 สร้าง PDF</div>
+      <div class="tab" data-tab="cgdoc" id="tabCgDoc" style="display:none;">📑 ปริ้นเอกสาร CG</div>
     </div>
     <!-- DASHBOARD -->
     <div id="tab-dashboard" class="tab-content">
@@ -360,6 +362,60 @@ table tr:hover td { background: #FAFBFD; }
         <button class="btn btn-success btn-lg" id="rptBtn" onclick="generatePDF()">📄 สร้าง PDF</button>
         <div id="rptResult" style="margin-top:14px;"></div>
       </div>
+    </div>
+    <!-- CG DOCUMENT PRINT (เฉพาะ รพ.สต.ทับทิมสยาม 07) -->
+    <div id="tab-cgdoc" class="tab-content hidden">
+      <!-- Admin UI — อัพโหลด Templates -->
+      <div class="card">
+        <h2>📤 จัดการ Template เอกสาร (Admin)</h2>
+        <p style="color:#666;font-size:13px;margin-bottom:12px;">
+          อัพโหลด PDF template ที่ใช้ซ้ำทุกเดือน — เก็บไว้ใน Firebase Storage
+        </p>
+        <div id="docTplList"><div class="loading"><div class="spinner"></div></div></div>
+      </div>
+      <!-- Generate PDF ชุดรายเดือน -->
+      <div class="card">
+        <h2>📑 สร้างเอกสารชุด CG รายเดือน</h2>
+        <div id="cgDocAlert"></div>
+        <div class="row-3">
+          <div class="field">
+            <label>เดือน</label>
+            <select id="cgDocMonth"></select>
+          </div>
+          <div class="field">
+            <label>ปี (พ.ศ.)</label>
+            <select id="cgDocYear"></select>
+          </div>
+          <div class="field">
+            <label>เลือก CG</label>
+            <select id="cgDocCG">
+              <option value="">-- เลือก CG --</option>
+            </select>
+          </div>
+        </div>
+        <div id="cgDocPreview" style="margin:12px 0;"></div>
+        <button class="btn btn-success btn-lg" id="cgDocBtn" onclick="generateCGDocBundle()" style="width:100%;">
+          📑 สร้าง PDF เอกสารครบชุด
+        </button>
+        <div id="cgDocResult" style="margin-top:14px;"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<!-- Modal: อัพโหลด Template -->
+<div class="modal" id="docTplUploadModal">
+  <div class="modal-content" style="max-width:520px;">
+    <h3 id="docTplUploadTitle">อัพโหลด Template</h3>
+    <p id="docTplUploadDesc" style="color:#666;font-size:13px;margin-bottom:12px;"></p>
+    <div class="field">
+      <label>เลือกไฟล์ PDF</label>
+      <input type="file" id="docTplFile" accept="application/pdf">
+      <div class="hint">แปลง Word/Excel เป็น PDF ก่อนอัพโหลด (File → Save As → PDF)</div>
+    </div>
+    <div id="docTplUploadAlert"></div>
+    <div class="modal-actions">
+      <button class="btn btn-secondary" onclick="closeModal('docTplUploadModal')">ยกเลิก</button>
+      <button class="btn btn-primary" id="docTplUploadBtn" onclick="uploadDocTemplate()">อัพโหลด</button>
     </div>
   </div>
 </div>
@@ -573,6 +629,16 @@ const HOSPITALS = {
     color: 'green',  // header
     mooOptions: ['13', '15'],
     hasObtMode: true,  // มีโหมด อบต.
+    // === สำหรับฟีเจอร์ "ปริ้นเอกสาร CG" (เฉพาะ รพ.สต.นี้) ===
+    hasCGDocPrint: true,
+    cmName: 'นายศุภนิตย์  ปิ่นคำ',
+    cmPosition: 'ผู้จัดการระบบการดูแลระยะยาวด้านสาธารณสุข (CM)',
+    cmOrg: 'รพ.สต.ทับทิมสยาม07',
+    obtName: 'องค์การบริหารส่วนตำบลบักดอง',
+    centerName: 'ศูนย์พัฒนาคุณภาพชีวิตและส่งเสริมอาชีพผู้สูงอายุตำบลบักดอง',
+    tambol: 'บักดอง',
+    amphur: 'ขุนหาญ',
+    province: 'ศรีสะเกษ',
     seedCGs: [
       { code: 'CG001', name: 'นางสาววินิจ หัสดง', phone: '', moo: '', houseNo: '' },
       { code: 'CG002', name: 'นางสาวศุภานัน มุ่งมาตร', phone: '', moo: '', houseNo: '' }
@@ -721,6 +787,9 @@ let confirmCallback = null;
 let visitsListener = null;
 let cgsListener = null;
 let elderlyListener = null;
+let docTemplates = {};  // document templates ของ รพ.สต.ทับทิมสยาม 07
+let docTplListener = null;
+let currentUploadTarget = null;  // { templateId, cgCode }
 // ============================================
 // BOOT
 // ============================================
@@ -755,6 +824,8 @@ async function selectHospital(id) {
   document.getElementById('filterModeLabel').style.display = cfg.hasObtMode ? '' : 'none';
   document.getElementById('filterMode').style.display = cfg.hasObtMode ? '' : 'none';
   document.getElementById('elPdfModeField').style.display = cfg.hasObtMode ? '' : 'none';
+  // Show/hide tab "ปริ้นเอกสาร CG" (เฉพาะ รพ.สต.ทับทิมสยาม 07)
+  document.getElementById('tabCgDoc').style.display = cfg.hasCGDocPrint ? '' : 'none';
   // Seed if empty
   await seedDataIfEmpty(cfg);
   // Init app
@@ -772,11 +843,13 @@ function backToHospitalSelector() {
   if (cgsListener) firebaseDB.ref('cgs').off('value', cgsListener);
   if (elderlyListener) firebaseDB.ref('elderly').off('value', elderlyListener);
   if (visitsListener) firebaseDB.ref('visits').off('value', visitsListener);
+  if (docTplListener && currentHospital) firebaseDB.ref(`docTemplates/${currentHospital}`).off('value', docTplListener);
   currentHospital = null;
   sessionStorage.removeItem('selectedHospital');
   allCGs = [];
   allElderly = [];
   allVisits = [];
+  docTemplates = {};
   document.getElementById('mainApp').classList.add('hidden');
   document.getElementById('hospitalScreen').classList.remove('hidden');
 }
@@ -848,10 +921,11 @@ function initMonthYearSelectors() {
   for (let y = currentYearAD - 2; y <= currentYearAD + 1; y++) {
     yearHTML += `<option value="${y}" ${y === currentYearAD ? 'selected' : ''}>${y + 543}</option>`;
   }
-  ['dashMonth', 'recMonth', 'rptMonth', 'brwMonth'].forEach(id => document.getElementById(id).innerHTML = monthHTML);
-  ['dashYear', 'recYear', 'rptYear', 'brwYear'].forEach(id => document.getElementById(id).innerHTML = yearHTML);
+  ['dashMonth', 'recMonth', 'rptMonth', 'brwMonth', 'cgDocMonth'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = monthHTML; });
+  ['dashYear', 'recYear', 'rptYear', 'brwYear', 'cgDocYear'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = yearHTML; });
   ['dashMonth', 'dashYear'].forEach(id => document.getElementById(id).onchange = loadDashboard);
   ['brwMonth', 'brwYear'].forEach(id => document.getElementById(id).onchange = loadBrowserPage);
+  ['cgDocMonth', 'cgDocYear', 'cgDocCG'].forEach(id => { const el = document.getElementById(id); if (el) el.onchange = updateCGDocPreview; });
 }
 function loadAllData() {
   const hospitalId = currentHospital;
@@ -889,6 +963,13 @@ function loadAllData() {
       });
     loadDashboard();
   });
+  // Doc templates (เฉพาะ hospital ที่เปิดฟีเจอร์ "ปริ้นเอกสาร CG")
+  if (HOSPITALS[hospitalId].hasCGDocPrint) {
+    docTplListener = firebaseDB.ref(`docTemplates/${hospitalId}`).on('value', snap => {
+      docTemplates = snap.val() || {};
+      renderDocTplList();
+    });
+  }
 }
 // ============================================
 // CG MANAGEMENT
@@ -994,7 +1075,7 @@ function renderCGTable() {
 function updateCGSelectors() {
   const optHtml = '<option value="">-- เลือก CG --</option>' +
     allCGs.map(cg => `<option value="${cg.code}">${cg.name}</option>`).join('');
-  ['recCG', 'elCG'].forEach(id => {
+  ['recCG', 'elCG', 'cgDocCG'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.innerHTML = optHtml;
   });
@@ -1003,6 +1084,7 @@ function updateCGSelectors() {
     if (el) el.innerHTML = '<option value="">-- ทั้งหมด --</option>' +
       allCGs.map(cg => `<option value="${cg.code}">${cg.name}</option>`).join('');
   });
+  renderDocTplList();
 }
 // ============================================
 // ELDERLY MANAGEMENT
@@ -2095,6 +2177,460 @@ async function renderHtmlToPdfPage(pdf, html) {
   const imgData = canvas.toDataURL('image/jpeg', 0.92);
   pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297);
 }
+// ============================================
+// CG DOCUMENT BUNDLE — จัดการเอกสาร CG รายเดือน
+// ============================================
+// Config: ชุดเอกสาร 4 ประเภท
+const CG_DOC_TEMPLATES = [
+  {
+    id: 'timelog',
+    name: '1. บัญชีลงเวลาการปฏิบัติงาน CG',
+    icon: '⏰',
+    kind: 'per-cg',       // per-cg = 1 ไฟล์ต่อ CG
+    copies: 6,            // print 6 แผ่น
+    desc: 'มีชื่อ CG เขียนไว้ในไฟล์ (เตรียมเฉพาะ CG ที่ใช้)'
+  },
+  {
+    id: 'activity',
+    name: '2. แบบรายงานผลการปฏิบัติงาน CG',
+    icon: '📋',
+    kind: 'per-cg',
+    copies: 16,
+    desc: 'มีชื่อ CG เขียนไว้ในไฟล์ (เตรียมเฉพาะ CG ที่ใช้)'
+  },
+  {
+    id: 'summary',
+    name: '3. สรุปเบิกเงิน + รายงานความก้าวหน้า',
+    icon: '💰',
+    kind: 'auto-generate',  // สร้างอัตโนมัติจากข้อมูลในระบบ
+    copies: 1,
+    desc: 'ระบบสร้างให้อัตโนมัติ ใช้ข้อมูลจากฐาน (CG, ผู้สูงอายุ, จำนวนเยี่ยม)'
+  },
+  {
+    id: 'carerecord',
+    name: '4. แบบบันทึกการดูแลผู้สูงอายุ',
+    icon: '📝',
+    kind: 'common',       // common = 1 ไฟล์ ใช้ร่วม ปริ้นหลายแผ่น
+    copies: 'per-elderly', // จำนวนแผ่น = จำนวนผู้สูงอายุที่ CG ดูแล
+    desc: 'template ว่าง — print 1 แผ่นต่อผู้สูงอายุที่ CG ดูแล'
+  }
+];
+
+function renderDocTplList() {
+  const container = document.getElementById('docTplList');
+  if (!container) return;
+  if (!currentHospital || !HOSPITALS[currentHospital]?.hasCGDocPrint) return;
+  let html = '';
+  CG_DOC_TEMPLATES.forEach(tpl => {
+    html += `<div style="border:1px solid #E0E4EA;border-radius:10px;padding:14px;margin-bottom:10px;">
+      <div style="font-weight:600;font-size:15px;margin-bottom:4px;">${tpl.icon} ${tpl.name}</div>
+      <div style="font-size:12px;color:#888;margin-bottom:10px;">${tpl.desc}</div>`;
+    if (tpl.kind === 'per-cg') {
+      html += '<div style="display:flex;flex-direction:column;gap:6px;">';
+      allCGs.forEach(cg => {
+        const url = docTemplates[tpl.id]?.[cg.code];
+        const has = !!url;
+        html += `<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:${has?'#F0F9F5':'#FFF8E7'};border-radius:6px;">
+          <div style="flex:1;font-size:14px;">${has?'✅':'⚠️'} <b>${cg.name}</b>
+            <span style="color:#888;font-size:12px;"> — ${has?'มีไฟล์แล้ว':'ยังไม่มีไฟล์'}</span>
+          </div>
+          ${has ? `<a href="${url}" target="_blank" class="btn btn-sm btn-secondary" style="text-decoration:none;">ดู</a>` : ''}
+          <button class="btn btn-sm btn-primary" onclick="openDocTplUpload('${tpl.id}','${cg.code}','${(cg.name||'').replace(/'/g,'')}')">${has?'เปลี่ยน':'อัพโหลด'}</button>
+        </div>`;
+      });
+      html += '</div>';
+    } else if (tpl.kind === 'common') {
+      const url = docTemplates[tpl.id]?.common;
+      const has = !!url;
+      html += `<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:${has?'#F0F9F5':'#FFF8E7'};border-radius:6px;">
+        <div style="flex:1;font-size:14px;">${has?'✅':'⚠️'} ${has?'มีไฟล์แล้ว (ใช้ร่วมทุก CG)':'ยังไม่มีไฟล์'}</div>
+        ${has ? `<a href="${url}" target="_blank" class="btn btn-sm btn-secondary" style="text-decoration:none;">ดู</a>` : ''}
+        <button class="btn btn-sm btn-primary" onclick="openDocTplUpload('${tpl.id}','common','ใช้ร่วม')">${has?'เปลี่ยน':'อัพโหลด'}</button>
+      </div>`;
+    } else if (tpl.kind === 'auto-generate') {
+      html += `<div style="font-size:13px;color:#0F6E56;background:#E8F7F0;padding:8px 10px;border-radius:6px;">
+        ⚡ สร้างให้อัตโนมัติ — ไม่ต้องอัพโหลด
+      </div>`;
+    }
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+function openDocTplUpload(templateId, cgCode, cgName) {
+  currentUploadTarget = { templateId, cgCode };
+  const tpl = CG_DOC_TEMPLATES.find(t => t.id === templateId);
+  document.getElementById('docTplUploadTitle').textContent = `อัพโหลด: ${tpl.icon} ${tpl.name}`;
+  document.getElementById('docTplUploadDesc').textContent = cgCode === 'common' ? 'template ใช้ร่วมทุก CG' : `สำหรับ: ${cgName}`;
+  document.getElementById('docTplFile').value = '';
+  document.getElementById('docTplUploadAlert').innerHTML = '';
+  document.getElementById('docTplUploadModal').classList.add('show');
+}
+
+async function uploadDocTemplate() {
+  if (!currentUploadTarget) return;
+  const fileInput = document.getElementById('docTplFile');
+  const file = fileInput.files[0];
+  const alertEl = document.getElementById('docTplUploadAlert');
+  if (!file) { alertEl.innerHTML = '<div class="alert alert-error">กรุณาเลือกไฟล์ PDF</div>'; return; }
+  if (file.type !== 'application/pdf') { alertEl.innerHTML = '<div class="alert alert-error">ไฟล์ต้องเป็น PDF เท่านั้น</div>'; return; }
+  if (file.size > 10 * 1024 * 1024) { alertEl.innerHTML = '<div class="alert alert-error">ไฟล์ต้องไม่เกิน 10 MB</div>'; return; }
+  const btn = document.getElementById('docTplUploadBtn');
+  btn.disabled = true;
+  btn.textContent = 'กำลังอัพโหลด...';
+  try {
+    const { templateId, cgCode } = currentUploadTarget;
+    const path = `templates/${currentHospital}/${templateId}/${cgCode}_${Date.now()}.pdf`;
+    const ref = firebaseStorage.ref(path);
+    const snapshot = await ref.put(file, { contentType: 'application/pdf', cacheControl: 'public, max-age=31536000' });
+    const url = await snapshot.ref.getDownloadURL();
+    // บันทึก URL ลง RTDB
+    await firebaseDB.ref(`docTemplates/${currentHospital}/${templateId}/${cgCode}`).set(url);
+    alertEl.innerHTML = '<div class="alert alert-success">✓ อัพโหลดสำเร็จ</div>';
+    setTimeout(() => closeModal('docTplUploadModal'), 800);
+  } catch (e) {
+    alertEl.innerHTML = '<div class="alert alert-error">เกิดข้อผิดพลาด: ' + e.message + '</div>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'อัพโหลด';
+  }
+}
+
+function updateCGDocPreview() {
+  const cgCode = document.getElementById('cgDocCG').value;
+  const preview = document.getElementById('cgDocPreview');
+  if (!cgCode) { preview.innerHTML = ''; return; }
+  const cg = allCGs.find(c => c.code === cgCode);
+  if (!cg) return;
+  const myElderly = allElderly.filter(e => e.cgCode === cgCode);
+  const nElderly = myElderly.length;
+  let html = `<div style="background:#F8F9FB;padding:14px;border-radius:10px;">
+    <div style="font-weight:600;margin-bottom:8px;">📋 ตัวอย่างชุดเอกสารที่จะสร้าง</div>
+    <div style="font-size:13px;color:#555;margin-bottom:10px;">
+      CG: <b>${cg.name}</b> | ดูแลผู้สูงอายุ <b>${nElderly}</b> คน
+    </div>`;
+  let totalPages = 0;
+  CG_DOC_TEMPLATES.forEach(tpl => {
+    let pages = 0;
+    let status = '';
+    if (tpl.kind === 'per-cg') {
+      const url = docTemplates[tpl.id]?.[cgCode];
+      if (url) {
+        pages = tpl.copies;
+        status = `✅ ${pages} แผ่น`;
+      } else {
+        status = '⚠️ ยังไม่มีไฟล์ — จะข้าม';
+      }
+    } else if (tpl.kind === 'common') {
+      const url = docTemplates[tpl.id]?.common;
+      if (url) {
+        pages = nElderly;
+        status = `✅ ${pages} แผ่น (${nElderly} คน × 1 แผ่น)`;
+      } else {
+        status = '⚠️ ยังไม่มีไฟล์ — จะข้าม';
+      }
+    } else if (tpl.kind === 'auto-generate') {
+      pages = 1;
+      status = `⚡ สร้างอัตโนมัติ (${pages} ชุด)`;
+    }
+    totalPages += pages;
+    html += `<div style="font-size:13px;padding:4px 0;border-bottom:1px dashed #E0E4EA;">
+      ${tpl.icon} ${tpl.name} — <span style="color:${pages>0?'#0F6E56':'#BA7517'};">${status}</span>
+    </div>`;
+  });
+  html += `<div style="margin-top:10px;font-weight:600;color:#185FA5;">รวมทั้งหมด: ${totalPages} แผ่น</div>
+  </div>`;
+  preview.innerHTML = html;
+}
+
+async function generateCGDocBundle() {
+  const month = parseInt(document.getElementById('cgDocMonth').value);
+  const year = parseInt(document.getElementById('cgDocYear').value);
+  const cgCode = document.getElementById('cgDocCG').value;
+  const alertEl = document.getElementById('cgDocAlert');
+  const btn = document.getElementById('cgDocBtn');
+  if (!cgCode) {
+    alertEl.innerHTML = '<div class="alert alert-error">กรุณาเลือก CG</div>';
+    return;
+  }
+  const cg = allCGs.find(c => c.code === cgCode);
+  const myElderly = allElderly.filter(e => e.cgCode === cgCode);
+  if (myElderly.length === 0) {
+    alertEl.innerHTML = '<div class="alert alert-warning">CG นี้ยังไม่มีผู้สูงอายุที่ดูแล</div>';
+    return;
+  }
+  btn.disabled = true;
+  document.getElementById('cgDocResult').innerHTML = '';
+  try {
+    const { PDFDocument } = window.PDFLib;
+    const outDoc = await PDFDocument.create();
+    let addedPages = 0;
+    const log = [];
+
+    // === Template 1 & 2 (per-CG) ===
+    for (const tpl of CG_DOC_TEMPLATES.filter(t => t.kind === 'per-cg')) {
+      const url = docTemplates[tpl.id]?.[cgCode];
+      if (!url) { log.push(`⚠️ ข้าม "${tpl.name}" (ไม่มีไฟล์)`); continue; }
+      alertEl.innerHTML = `<div class="alert alert-warning">⏳ กำลังโหลด: ${tpl.name}...</div>`;
+      btn.innerHTML = `⏳ โหลด ${tpl.name}`;
+      const bytes = await fetch(url).then(r => r.arrayBuffer());
+      const tplDoc = await PDFDocument.load(bytes);
+      const copies = tpl.copies;
+      for (let i = 0; i < copies; i++) {
+        const pages = await outDoc.copyPages(tplDoc, tplDoc.getPageIndices());
+        pages.forEach(p => outDoc.addPage(p));
+        addedPages += pages.length;
+      }
+      log.push(`✅ ${tpl.name}: ${copies} ชุด (${copies * tplDoc.getPageCount()} แผ่น)`);
+    }
+
+    // === Template 3 (auto-generate) ===
+    alertEl.innerHTML = `<div class="alert alert-warning">⏳ กำลังสร้าง: สรุปเบิกเงิน + รายงานก้าวหน้า...</div>`;
+    btn.innerHTML = `⏳ สร้างเอกสารสรุป`;
+    const summaryBytes = await generateSummaryReport(cg, myElderly, month, year);
+    const summaryDoc = await PDFDocument.load(summaryBytes);
+    const pages3 = await outDoc.copyPages(summaryDoc, summaryDoc.getPageIndices());
+    pages3.forEach(p => outDoc.addPage(p));
+    addedPages += pages3.length;
+    log.push(`✅ สรุปเบิกเงิน + รายงานก้าวหน้า: ${pages3.length} หน้า`);
+
+    // === Template 4 (common, per-elderly) ===
+    const tpl4 = CG_DOC_TEMPLATES.find(t => t.id === 'carerecord');
+    const url4 = docTemplates[tpl4.id]?.common;
+    if (url4) {
+      alertEl.innerHTML = `<div class="alert alert-warning">⏳ กำลังโหลด: ${tpl4.name}...</div>`;
+      btn.innerHTML = `⏳ โหลด ${tpl4.name}`;
+      const bytes = await fetch(url4).then(r => r.arrayBuffer());
+      const tplDoc = await PDFDocument.load(bytes);
+      const n = myElderly.length;
+      for (let i = 0; i < n; i++) {
+        const pages = await outDoc.copyPages(tplDoc, tplDoc.getPageIndices());
+        pages.forEach(p => outDoc.addPage(p));
+        addedPages += pages.length;
+      }
+      log.push(`✅ ${tpl4.name}: ${n} แผ่น (${n} คน)`);
+    } else {
+      log.push(`⚠️ ข้าม "${tpl4.name}" (ไม่มีไฟล์)`);
+    }
+
+    // === Save & Download ===
+    alertEl.innerHTML = `<div class="alert alert-warning">⏳ กำลังรวมเป็น PDF เดียว...</div>`;
+    const outBytes = await outDoc.save();
+    const blob = new Blob([outBytes], { type: 'application/pdf' });
+    const monthName = THAI_MONTHS[month];
+    const by = year + 543;
+    const cleanName = (cg.name || '').replace(/[^฀-๿\s\w]/g, '').replace(/\s+/g, '_');
+    const filename = `เอกสาร_CG_${cleanName}_${monthName}${by}.pdf`;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    alertEl.innerHTML = '';
+    document.getElementById('cgDocResult').innerHTML =
+      `<div class="alert alert-success">✓ สำเร็จ — ${addedPages} แผ่นรวม<br>` +
+      log.map(l => `<div style="font-size:13px;margin-top:4px;">${l}</div>`).join('') + '</div>';
+    showToast('✓ ดาวน์โหลด PDF สำเร็จ');
+  } catch (e) {
+    console.error(e);
+    alertEl.innerHTML = '<div class="alert alert-error">เกิดข้อผิดพลาด: ' + e.message + '</div>';
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '📑 สร้าง PDF เอกสารครบชุด';
+  }
+}
+
+// ============================================
+// AUTO-GENERATE: สรุปเบิกเงิน + รายงานความก้าวหน้า
+// ============================================
+async function generateSummaryReport(cg, elderlys, month, year) {
+  const cfg = HOSPITALS[currentHospital];
+  const monthName = THAI_MONTHS[month];
+  const by = year + 543;
+  // นับจำนวนการเยี่ยมของผู้สูงอายุแต่ละคน ในเดือนนั้น
+  const visitCount = {};
+  elderlys.forEach(e => {
+    visitCount[e.id] = allVisits.filter(v => {
+      if (v.cgCode !== cg.code || !v.visitDate || v.elderlyId !== e.id) return false;
+      const d = new Date(v.visitDate);
+      return d.getMonth() + 1 === month && d.getFullYear() === year;
+    }).length;
+  });
+  const totalVisits = Object.values(visitCount).reduce((a, b) => a + b, 0);
+  const totalFee = totalVisits * 100;
+  // group ตาม "กลุ่ม ADL" (1-4)
+  const groupCounts = { '1': 0, '2': 0, '3': 0, '4': 0 };
+  elderlys.forEach(e => {
+    const g = (e.adl || '').match(/\d+/)?.[0] || '1';
+    if (groupCounts[g] !== undefined) groupCounts[g]++;
+  });
+
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+
+  // === PAGE 1: สรุปการเบิกเงิน ===
+  const page1Html = `
+    <div style="width:794px;padding:50px 50px 40px;font-family:Sarabun,sans-serif;background:white;box-sizing:border-box;min-height:1123px;">
+      <div style="text-align:center;margin-bottom:20px;">
+        <div style="font-size:20px;font-weight:600;line-height:1.4;">
+          สรุปการเบิกเงินค่าตอบแทนในการปฏิบัติงานของผู้จัดการระบบการดูแลระยะยาวด้านสาธารณสุข (CM)<br>
+          และผู้ช่วยเหลือดูแลผู้สูงอายุที่มีภาวะพึ่งพิง (CG)
+        </div>
+        <div style="font-size:17px;margin-top:8px;">ตำบล${cfg.tambol} อำเภอ${cfg.amphur} จังหวัด${cfg.province}</div>
+        <div style="font-size:17px;margin-top:4px;">ประจำเดือน ${monthName} พ.ศ. ${by}</div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;font-size:14px;">
+        <thead>
+          <tr style="background:#F0F0F0;">
+            <th style="border:1px solid #333;padding:8px 6px;width:40px;">ลำดับ</th>
+            <th style="border:1px solid #333;padding:8px 6px;">ชื่อ-สกุล<br>(CM/CG)</th>
+            <th style="border:1px solid #333;padding:4px 2px;" colspan="4">จำนวนผู้สูงอายุที่ดูแล (คน)</th>
+            <th style="border:1px solid #333;padding:8px 6px;">รายการ</th>
+            <th style="border:1px solid #333;padding:8px 6px;width:70px;">จำนวน<br>ครั้ง</th>
+            <th style="border:1px solid #333;padding:8px 6px;width:80px;">อัตรา<br>(บาท/ครั้ง)</th>
+            <th style="border:1px solid #333;padding:8px 6px;width:90px;">รวม<br>(บาท)</th>
+          </tr>
+          <tr style="background:#F8F8F8;font-size:12px;">
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;">กลุ่ม 1</th>
+            <th style="border:1px solid #333;padding:4px;">กลุ่ม 2</th>
+            <th style="border:1px solid #333;padding:4px;">กลุ่ม 3</th>
+            <th style="border:1px solid #333;padding:4px;">กลุ่ม 4</th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td style="border:1px solid #333;padding:8px;text-align:center;">1</td>
+            <td style="border:1px solid #333;padding:8px;">${cg.name}</td>
+            <td style="border:1px solid #333;padding:8px;text-align:center;">${groupCounts['1'] || '-'}</td>
+            <td style="border:1px solid #333;padding:8px;text-align:center;">${groupCounts['2'] || '-'}</td>
+            <td style="border:1px solid #333;padding:8px;text-align:center;">${groupCounts['3'] || '-'}</td>
+            <td style="border:1px solid #333;padding:8px;text-align:center;">${groupCounts['4'] || '-'}</td>
+            <td style="border:1px solid #333;padding:8px;font-size:12px;line-height:1.5;">
+              - ประเมินและวางแผนโดยเจ้าหน้าที่สาธารณสุขตามเอกสารแนบท้าย<br>
+              - ค่าตอบแทนการดูแลผู้สูงอายุตามชุดสิทธิประโยชน์<br>
+              &nbsp;&nbsp;(ติดตามเยี่ยมบ้าน, ดูแลการรับประทานยา, ช่วยยืดเหยียดกล้ามเนื้อ, จัดสิ่งแวดล้อม ฯลฯ)
+            </td>
+            <td style="border:1px solid #333;padding:8px;text-align:center;font-weight:600;">${totalVisits}</td>
+            <td style="border:1px solid #333;padding:8px;text-align:center;">100</td>
+            <td style="border:1px solid #333;padding:8px;text-align:right;font-weight:600;">${totalFee.toLocaleString('th-TH')}</td>
+          </tr>
+          <tr>
+            <td colspan="6" style="border:1px solid #333;padding:8px;text-align:right;font-weight:600;">รวมทั้งสิ้น</td>
+            <td style="border:1px solid #333;padding:8px;"></td>
+            <td style="border:1px solid #333;padding:8px;text-align:center;font-weight:600;">${totalVisits}</td>
+            <td style="border:1px solid #333;padding:8px;"></td>
+            <td style="border:1px solid #333;padding:8px;text-align:right;font-weight:600;">${totalFee.toLocaleString('th-TH')}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div style="margin-top:12px;font-size:14px;">
+        (ตัวอักษร: ${bahtText(totalFee)})
+      </div>
+      <div style="margin-top:50px;text-align:center;font-size:15px;line-height:2;">
+        ลงชื่อ.............................................................. ผู้รับรองการปฏิบัติงาน<br>
+        (${cfg.cmName})<br>
+        ${cfg.cmPosition}
+      </div>
+    </div>
+  `;
+  await renderHtmlToPdfPage(pdf, page1Html);
+
+  // === PAGE 2: รายงานความก้าวหน้า ===
+  pdf.addPage();
+  const rowsHtml = elderlys.map((e, i) => {
+    const g = (e.adl || '').match(/\d+/)?.[0] || '1';
+    const addr = `${e.houseNo || '-'} ม.${e.moo || '-'} ต.${cfg.tambol} อ.${cfg.amphur} จ.${cfg.province}`;
+    return `<tr>
+      <td style="border:1px solid #333;padding:6px;text-align:center;">${i+1}</td>
+      <td style="border:1px solid #333;padding:6px;">${i === 0 ? cg.name : ''}</td>
+      <td style="border:1px solid #333;padding:6px;">${e.name}</td>
+      <td style="border:1px solid #333;padding:6px;text-align:center;">${e.age || '-'}</td>
+      <td style="border:1px solid #333;padding:6px;font-size:12px;">${addr}</td>
+      <td style="border:1px solid #333;padding:6px;text-align:center;">${g}</td>
+      <td style="border:1px solid #333;padding:6px;text-align:center;">${g}</td>
+      <td style="border:1px solid #333;padding:6px;"></td>
+    </tr>`;
+  }).join('');
+  const page2Html = `
+    <div style="width:794px;padding:40px 40px 30px;font-family:Sarabun,sans-serif;background:white;box-sizing:border-box;min-height:1123px;">
+      <div style="text-align:center;margin-bottom:16px;">
+        <div style="font-size:19px;font-weight:600;line-height:1.4;">
+          รายงานความก้าวหน้าการจัดบริการดูแลระยะยาวสำหรับผู้สูงอายุที่มีภาวะพึ่งพิง
+        </div>
+        <div style="font-size:15px;margin-top:6px;">${cfg.centerName} ตำบล${cfg.tambol} อำเภอ${cfg.amphur} จังหวัด${cfg.province}</div>
+        <div style="font-size:15px;margin-top:4px;">ประจำเดือน ${monthName} พ.ศ. ${by}</div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead>
+          <tr style="background:#F0F0F0;">
+            <th style="border:1px solid #333;padding:6px;width:36px;">ลำดับ</th>
+            <th style="border:1px solid #333;padding:6px;">ชื่อ CM/CG ผู้ดูแล</th>
+            <th style="border:1px solid #333;padding:6px;">ชื่อผู้สูงอายุที่มีภาวะพึ่งพิง</th>
+            <th style="border:1px solid #333;padding:6px;width:40px;">อายุ</th>
+            <th style="border:1px solid #333;padding:6px;">ที่อยู่</th>
+            <th style="border:1px solid #333;padding:6px;" colspan="2">ประเภทผู้สูงอายุ (กลุ่มที่)</th>
+            <th style="border:1px solid #333;padding:6px;width:60px;">หมายเหตุ</th>
+          </tr>
+          <tr style="background:#F8F8F8;font-size:11px;">
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+            <th style="border:1px solid #333;padding:4px;">ก่อน<br>จัดบริการ</th>
+            <th style="border:1px solid #333;padding:4px;">หลัง<br>จัดบริการ</th>
+            <th style="border:1px solid #333;padding:4px;"></th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div style="margin-top:30px;text-align:center;font-size:14px;line-height:2;">
+        ลงชื่อ.............................................................. ผู้รายงาน<br>
+        (${cfg.cmName})<br>
+        ${cfg.cmPosition}
+      </div>
+    </div>
+  `;
+  await renderHtmlToPdfPage(pdf, page2Html);
+
+  return pdf.output('arraybuffer');
+}
+
+// แปลงเลขเป็นตัวอักษรบาท (อย่างง่าย)
+function bahtText(num) {
+  if (num === 0) return 'ศูนย์บาทถ้วน';
+  const digits = ['ศูนย์','หนึ่ง','สอง','สาม','สี่','ห้า','หก','เจ็ด','แปด','เก้า'];
+  const places = ['','สิบ','ร้อย','พัน','หมื่น','แสน','ล้าน'];
+  function readSmall(n) {
+    n = parseInt(n);
+    if (n === 0) return '';
+    let s = '', str = n.toString();
+    for (let i = 0; i < str.length; i++) {
+      const d = parseInt(str[i]);
+      const p = str.length - i - 1;
+      if (d === 0) continue;
+      if (p === 0 && d === 1 && str.length > 1) s += 'เอ็ด';
+      else if (p === 1 && d === 2) s += 'ยี่';
+      else if (p === 1 && d === 1) s += '';
+      else s += digits[d];
+      s += places[p];
+    }
+    return s;
+  }
+  const baht = Math.floor(num);
+  let result = readSmall(baht) + 'บาท';
+  const satang = Math.round((num - baht) * 100);
+  if (satang > 0) result += readSmall(satang) + 'สตางค์';
+  else result += 'ถ้วน';
+  return result;
+}
+
 function chunkArray(arr, size) {
   const out = [];
   for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));

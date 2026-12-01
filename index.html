@@ -2208,9 +2208,21 @@ function renderDocTplList() {
   const container = document.getElementById('docTplList');
   if (!container) return;
   if (!currentHospital || !HOSPITALS[currentHospital]?.hasCGDocPrint) return;
-  const items = Object.keys(docTemplates).map(id => ({ id, ...docTemplates[id] }));
+  // Filter เฉพาะ entry schema ใหม่ (มี fileUrl) — ตัดข้อมูลเก่าออก
+  const items = Object.keys(docTemplates)
+    .map(id => ({ id, ...docTemplates[id] }))
+    .filter(it => it && typeof it === 'object' && it.fileUrl);
+  // นับข้อมูลเก่า (ที่ควรลบ)
+  const legacyCount = Object.keys(docTemplates).length - items.length;
+  let legacyBanner = '';
+  if (legacyCount > 0) {
+    legacyBanner = `<div class="alert alert-warning" style="margin-bottom:12px;display:flex;align-items:center;gap:10px;">
+      <div style="flex:1;">⚠️ พบข้อมูลเก่าในระบบ ${legacyCount} รายการ (จากเวอร์ชันก่อน) — แนะนำให้ล้างทิ้ง</div>
+      <button class="btn btn-sm btn-danger" onclick="cleanupLegacyDocTpl()">🗑 ล้างทั้งหมด</button>
+    </div>`;
+  }
   if (items.length === 0) {
-    container.innerHTML = '<div style="padding:20px;text-align:center;color:#888;background:#F8F9FB;border-radius:8px;">📂 ยังไม่มีเอกสาร — คลิก "+ เพิ่มเอกสารใหม่" เพื่อเริ่ม</div>';
+    container.innerHTML = legacyBanner + '<div style="padding:20px;text-align:center;color:#888;background:#F8F9FB;border-radius:8px;">📂 ยังไม่มีเอกสาร — คลิก "+ เพิ่มเอกสารใหม่" เพื่อเริ่ม</div>';
     return;
   }
   // Group by cgCode
@@ -2224,7 +2236,7 @@ function renderDocTplList() {
   // Sort each group by order then name
   Object.values(grouped).forEach(arr => arr.sort((a, b) => (a.order || 0) - (b.order || 0) || (a.name || '').localeCompare(b.name || '', 'th')));
 
-  let html = '';
+  let html = legacyBanner;
   // Common first
   if (grouped.common.length > 0) {
     html += `<div style="margin-bottom:14px;">
@@ -2251,20 +2263,48 @@ function renderDocTplGroup(items) {
                     ((it.contentType || '').startsWith('image/')) ? '🖼️' : '📎';
     const sizeKB = it.size ? ` · ${(it.size / 1024).toFixed(0)} KB` : '';
     const safeName = (it.name || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+    // แสดงจำนวนหน้า (ชัดใหญ่)
+    let pagesBadge = '';
+    if (isPdf && it.pageCount) {
+      pagesBadge = `<div style="background:#1D9E75;color:white;border-radius:14px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap;">
+        📑 ${it.pageCount} แผ่น
+      </div>`;
+    } else if (!isPdf) {
+      pagesBadge = `<div style="background:#BA7517;color:white;border-radius:14px;padding:3px 10px;font-size:11px;font-weight:600;white-space:nowrap;">
+        📎 แยกไฟล์
+      </div>`;
+    }
     return `<div style="display:flex;align-items:center;gap:8px;padding:10px 12px;background:#F8F9FB;border-radius:8px;margin-bottom:6px;">
       <div style="font-size:22px;">${typeIcon}</div>
       <div style="flex:1;min-width:0;">
         <div style="font-weight:500;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${it.name || '(ไม่มีชื่อ)'}</div>
         <div style="font-size:11px;color:#888;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
           ลำดับ ${it.order || 0}${sizeKB} · ${it.fileName || ''}
-          ${!isPdf ? ' · <span style="color:#BA7517;">ไม่ใช่ PDF — จะดาวน์โหลดแยก</span>' : ''}
         </div>
       </div>
+      ${pagesBadge}
       <a href="${it.fileUrl}" target="_blank" class="btn btn-sm btn-secondary" style="text-decoration:none;" title="ดู/ดาวน์โหลด">⬇</a>
       <button class="btn btn-sm btn-primary" onclick="openDocTplEdit('${it.id}')" title="แก้ไข">✏️</button>
       <button class="btn btn-sm btn-danger" onclick="deleteDocTpl('${it.id}','${safeName}')" title="ลบ">🗑</button>
     </div>`;
   }).join('');
+}
+
+// ล้างข้อมูลเก่า (schema เดิม) ออกจาก RTDB
+async function cleanupLegacyDocTpl() {
+  if (!confirm('ล้างข้อมูลเก่าทั้งหมด (เอกสารที่ไม่มีชื่อ) ใช่ไหม?\n\n⚠️ ไฟล์เก่าจะยังอยู่ใน Firebase Storage (อาจต้องลบเองที่ Console)')) return;
+  try {
+    const legacyIds = Object.keys(docTemplates).filter(id => {
+      const it = docTemplates[id];
+      return !it || typeof it !== 'object' || !it.fileUrl;
+    });
+    const updates = {};
+    legacyIds.forEach(id => updates[id] = null);
+    await firebaseDB.ref(`docTemplates/${currentHospital}`).update(updates);
+    showToast(`🗑 ล้างแล้ว ${legacyIds.length} รายการ`);
+  } catch (e) {
+    alert('เกิดข้อผิดพลาด: ' + e.message);
+  }
 }
 
 function openDocTplAdd() {
@@ -2334,6 +2374,20 @@ async function saveDocTemplate() {
       updates.fileName = file.name;
       updates.contentType = file.type;
       updates.size = file.size;
+      // นับจำนวนหน้า PDF (ถ้าเป็น PDF)
+      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      if (isPdf) {
+        try {
+          alertEl.innerHTML = '<div class="alert alert-warning">⏳ กำลังนับจำนวนหน้า...</div>';
+          const buf = await file.arrayBuffer();
+          const pdfDoc = await window.PDFLib.PDFDocument.load(buf);
+          updates.pageCount = pdfDoc.getPageCount();
+        } catch (e) {
+          updates.pageCount = null;
+        }
+      } else {
+        updates.pageCount = null;
+      }
     }
     // บันทึก RTDB
     const tplId = isEdit ? docTplEditingId : firebaseDB.ref(`docTemplates/${currentHospital}`).push().key;
@@ -2373,29 +2427,37 @@ function updateCGDocPreview() {
   if (!cgCode) { preview.innerHTML = ''; return; }
   const cg = allCGs.find(c => c.code === cgCode);
   if (!cg) return;
-  // รวม common + per-CG
+  // รวม common + per-CG (filter schema ใหม่เท่านั้น)
   const relevant = Object.keys(docTemplates).map(id => ({ id, ...docTemplates[id] }))
+    .filter(t => t && typeof t === 'object' && t.fileUrl)
     .filter(t => t.cgCode === 'common' || t.cgCode === cgCode)
     .sort((a, b) => (a.order || 0) - (b.order || 0) || (a.name || '').localeCompare(b.name || '', 'th'));
   if (relevant.length === 0) {
     preview.innerHTML = `<div class="alert alert-warning">⚠️ ยังไม่มีเอกสารสำหรับ ${cg.name} — เพิ่มที่ "คลังเอกสาร" ด้านบน</div>`;
     return;
   }
-  const pdfCount = relevant.filter(t => isPdfTpl(t)).length;
-  const otherCount = relevant.length - pdfCount;
+  const pdfs = relevant.filter(t => isPdfTpl(t));
+  const others = relevant.filter(t => !isPdfTpl(t));
+  const totalPages = pdfs.reduce((s, t) => s + (t.pageCount || 0), 0);
   let html = `<div style="background:#F8F9FB;padding:14px;border-radius:10px;">
     <div style="font-weight:600;margin-bottom:8px;">📋 ตัวอย่างเอกสารที่จะได้</div>
     <div style="font-size:13px;color:#555;margin-bottom:10px;">
-      CG: <b>${cg.name}</b> | เอกสารรวม: <b>${relevant.length}</b> ชิ้น
-      (PDF: ${pdfCount} ชิ้น → รวมเป็นไฟล์เดียว${otherCount > 0 ? `, อื่นๆ: ${otherCount} ชิ้น → ดาวน์โหลดแยก` : ''})
+      CG: <b>${cg.name}</b> | <b>${pdfs.length}</b> ไฟล์ PDF (<b>${totalPages}</b> แผ่น)
+      ${others.length > 0 ? ` + อื่นๆ ${others.length} ไฟล์` : ''}
     </div>`;
   relevant.forEach((t, i) => {
     const owner = t.cgCode === 'common' ? '📂 common' : '👤';
-    html += `<div style="font-size:13px;padding:4px 0;border-bottom:1px dashed #E0E4EA;">
-      ${i+1}. ${isPdfTpl(t) ? '📄' : '📎'} ${t.name} <span style="color:#888;font-size:11px;">(${owner})</span>
+    const pages = isPdfTpl(t) && t.pageCount ? `<b style="color:#0F6E56;">${t.pageCount} แผ่น</b>` :
+                  !isPdfTpl(t) ? '<span style="color:#BA7517;">แยกไฟล์</span>' : '<span style="color:#888;">?</span>';
+    html += `<div style="font-size:13px;padding:5px 0;border-bottom:1px dashed #E0E4EA;display:flex;gap:8px;">
+      <div style="min-width:20px;color:#888;">${i+1}.</div>
+      <div style="flex:1;">${isPdfTpl(t) ? '📄' : '📎'} ${t.name} <span style="color:#888;font-size:11px;">(${owner})</span></div>
+      <div style="white-space:nowrap;">${pages}</div>
     </div>`;
   });
-  html += `</div>`;
+  html += `<div style="margin-top:10px;padding-top:10px;border-top:2px solid #E0E4EA;font-weight:600;color:#185FA5;">
+    📊 รวม PDF ที่จะปริ้น: ${totalPages} แผ่น
+  </div></div>`;
   preview.innerHTML = html;
 }
 
@@ -2415,6 +2477,7 @@ async function generateCGDocBundle() {
   }
   const cg = allCGs.find(c => c.code === cgCode);
   const relevant = Object.keys(docTemplates).map(id => ({ id, ...docTemplates[id] }))
+    .filter(t => t && typeof t === 'object' && t.fileUrl)
     .filter(t => t.cgCode === 'common' || t.cgCode === cgCode)
     .sort((a, b) => (a.order || 0) - (b.order || 0) || (a.name || '').localeCompare(b.name || '', 'th'));
   if (relevant.length === 0) {

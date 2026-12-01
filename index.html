@@ -429,6 +429,15 @@ table tr:hover td { background: #FAFBFD; }
       <label>เลือกไฟล์ *</label>
       <input type="file" id="docTplFile">
       <div class="hint">รับได้ทุกชนิด (PDF/Word/Excel/รูป) — ขนาด ≤ 10 MB</div>
+      <div id="docTplFileInfo" style="margin-top:6px;font-size:13px;color:#0F6E56;"></div>
+    </div>
+    <div class="field">
+      <label>ปริ้นซ้ำกี่ครั้ง</label>
+      <input type="number" id="docTplCopies" min="1" max="100" value="1">
+      <div class="hint" id="docTplCopiesHint">
+        💡 ถ้าเป็น template 1 หน้า ที่ต้องการให้ CG เอาไปเขียนหลายชุด → ใส่ตามจำนวนครั้ง<br>
+        เช่น template "แบบบันทึกการดูแล" 1 หน้า × 12 ครั้ง = <b>12 แผ่น</b>
+      </div>
     </div>
     <div id="docTplUploadAlert"></div>
     <div class="modal-actions">
@@ -2263,11 +2272,14 @@ function renderDocTplGroup(items) {
                     ((it.contentType || '').startsWith('image/')) ? '🖼️' : '📎';
     const sizeKB = it.size ? ` · ${(it.size / 1024).toFixed(0)} KB` : '';
     const safeName = (it.name || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
-    // แสดงจำนวนหน้า (ชัดใหญ่)
+    // แสดงจำนวนหน้า (ชัดใหญ่) — pageCount × copies = total แผ่น
     let pagesBadge = '';
+    const copies = it.copies || 1;
     if (isPdf && it.pageCount) {
+      const total = it.pageCount * copies;
+      const detail = copies > 1 ? `${it.pageCount}×${copies}=` : '';
       pagesBadge = `<div style="background:#1D9E75;color:white;border-radius:14px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap;">
-        📑 ${it.pageCount} แผ่น
+        📑 ${detail}${total} แผ่น
       </div>`;
     } else if (!isPdf) {
       pagesBadge = `<div style="background:#BA7517;color:white;border-radius:14px;padding:3px 10px;font-size:11px;font-weight:600;white-space:nowrap;">
@@ -2312,32 +2324,83 @@ function openDocTplAdd() {
   document.getElementById('docTplUploadTitle').textContent = '+ เพิ่มเอกสารใหม่';
   document.getElementById('docTplName').value = '';
   document.getElementById('docTplOrder').value = '0';
+  document.getElementById('docTplCopies').value = '1';
   document.getElementById('docTplFile').value = '';
+  document.getElementById('docTplFileInfo').innerHTML = '';
   document.getElementById('docTplUploadAlert').innerHTML = '';
   // populate CG options
   const ownerSel = document.getElementById('docTplOwner');
   ownerSel.innerHTML = '<option value="common">📂 ใช้ร่วมทุก CG (common)</option>' +
     allCGs.map(cg => `<option value="${cg.code}">👤 ${cg.name}</option>`).join('');
   ownerSel.value = 'common';
-  // set file required for add
   document.getElementById('docTplFile').required = true;
+  setupDocTplFileChangeListener();
   document.getElementById('docTplUploadModal').classList.add('show');
+}
+
+// Live preview จำนวนหน้าเมื่อเลือกไฟล์
+let docTplSelectedPageCount = null;
+function setupDocTplFileChangeListener() {
+  const fileInput = document.getElementById('docTplFile');
+  const copiesInput = document.getElementById('docTplCopies');
+  const info = document.getElementById('docTplFileInfo');
+  fileInput.onchange = async () => {
+    docTplSelectedPageCount = null;
+    info.innerHTML = '';
+    const file = fileInput.files[0];
+    if (!file) return;
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      info.innerHTML = `📎 ${file.name} (${(file.size/1024).toFixed(0)} KB) — ไฟล์นี้ไม่ใช่ PDF จะเก็บแยก`;
+      return;
+    }
+    info.innerHTML = '⏳ กำลังนับจำนวนหน้า...';
+    try {
+      const buf = await file.arrayBuffer();
+      const pdfDoc = await window.PDFLib.PDFDocument.load(buf);
+      const n = pdfDoc.getPageCount();
+      docTplSelectedPageCount = n;
+      updateCopiesHint();
+      info.innerHTML = `📄 <b>${file.name}</b> — <b style="color:#0F6E56;">${n} หน้า</b>`;
+    } catch (e) {
+      info.innerHTML = '⚠️ อ่านไฟล์ไม่ได้ — อาจไม่ใช่ PDF ที่ถูกต้อง';
+    }
+  };
+  copiesInput.oninput = updateCopiesHint;
+}
+
+function updateCopiesHint() {
+  const n = docTplSelectedPageCount || (docTplEditingId ? docTemplates[docTplEditingId]?.pageCount : null);
+  const copies = parseInt(document.getElementById('docTplCopies').value) || 1;
+  const hint = document.getElementById('docTplCopiesHint');
+  if (n) {
+    const total = n * copies;
+    hint.innerHTML = `📊 <b>${n} หน้า × ${copies} ครั้ง = <span style="color:#1D9E75;font-size:16px;">${total} แผ่น</span></b>`;
+  } else {
+    hint.innerHTML = `💡 ถ้าเป็น template 1 หน้า ที่ต้องการให้ CG เอาไปเขียนหลายชุด → ใส่ตามจำนวนครั้ง<br>
+      เช่น template "แบบบันทึกการดูแล" 1 หน้า × 12 ครั้ง = <b>12 แผ่น</b>`;
+  }
 }
 
 function openDocTplEdit(tplId) {
   const tpl = docTemplates[tplId];
   if (!tpl) return;
   docTplEditingId = tplId;
+  docTplSelectedPageCount = tpl.pageCount || null;
   document.getElementById('docTplUploadTitle').textContent = '✏️ แก้ไขเอกสาร';
   document.getElementById('docTplName').value = tpl.name || '';
   document.getElementById('docTplOrder').value = tpl.order || 0;
+  document.getElementById('docTplCopies').value = tpl.copies || 1;
   document.getElementById('docTplFile').value = '';
+  document.getElementById('docTplFileInfo').innerHTML = tpl.pageCount ? `📄 ไฟล์ปัจจุบัน: <b>${tpl.fileName || ''}</b> (${tpl.pageCount} หน้า)` : '';
   document.getElementById('docTplUploadAlert').innerHTML = '<div class="alert alert-warning" style="font-size:13px;">💡 ปล่อยช่องไฟล์ว่างไว้ ถ้าไม่ต้องการเปลี่ยนไฟล์</div>';
   const ownerSel = document.getElementById('docTplOwner');
   ownerSel.innerHTML = '<option value="common">📂 ใช้ร่วมทุก CG (common)</option>' +
     allCGs.map(cg => `<option value="${cg.code}">👤 ${cg.name}</option>`).join('');
   ownerSel.value = tpl.cgCode || 'common';
   document.getElementById('docTplFile').required = false;
+  setupDocTplFileChangeListener();
+  updateCopiesHint();
   document.getElementById('docTplUploadModal').classList.add('show');
 }
 
@@ -2345,6 +2408,7 @@ async function saveDocTemplate() {
   const name = document.getElementById('docTplName').value.trim();
   const cgCode = document.getElementById('docTplOwner').value;
   const order = parseInt(document.getElementById('docTplOrder').value) || 0;
+  const copies = Math.max(1, parseInt(document.getElementById('docTplCopies').value) || 1);
   const fileInput = document.getElementById('docTplFile');
   const file = fileInput.files[0];
   const alertEl = document.getElementById('docTplUploadAlert');
@@ -2356,7 +2420,7 @@ async function saveDocTemplate() {
   btn.disabled = true;
   btn.textContent = 'กำลังบันทึก...';
   try {
-    let updates = { name, cgCode, order };
+    let updates = { name, cgCode, order, copies };
     if (file) {
       alertEl.innerHTML = '<div class="alert alert-warning">⏳ กำลังอัพโหลดไฟล์...</div>';
       // ลบไฟล์เก่า (ถ้า edit)
@@ -2438,7 +2502,7 @@ function updateCGDocPreview() {
   }
   const pdfs = relevant.filter(t => isPdfTpl(t));
   const others = relevant.filter(t => !isPdfTpl(t));
-  const totalPages = pdfs.reduce((s, t) => s + (t.pageCount || 0), 0);
+  const totalPages = pdfs.reduce((s, t) => s + (t.pageCount || 0) * (t.copies || 1), 0);
   let html = `<div style="background:#F8F9FB;padding:14px;border-radius:10px;">
     <div style="font-weight:600;margin-bottom:8px;">📋 ตัวอย่างเอกสารที่จะได้</div>
     <div style="font-size:13px;color:#555;margin-bottom:10px;">
@@ -2447,8 +2511,10 @@ function updateCGDocPreview() {
     </div>`;
   relevant.forEach((t, i) => {
     const owner = t.cgCode === 'common' ? '📂 common' : '👤';
-    const pages = isPdfTpl(t) && t.pageCount ? `<b style="color:#0F6E56;">${t.pageCount} แผ่น</b>` :
-                  !isPdfTpl(t) ? '<span style="color:#BA7517;">แยกไฟล์</span>' : '<span style="color:#888;">?</span>';
+    const copies = t.copies || 1;
+    const pages = isPdfTpl(t) && t.pageCount
+      ? `<b style="color:#0F6E56;">${copies > 1 ? `${t.pageCount}×${copies}=` : ''}${t.pageCount * copies} แผ่น</b>`
+      : !isPdfTpl(t) ? '<span style="color:#BA7517;">แยกไฟล์</span>' : '<span style="color:#888;">?</span>';
     html += `<div style="font-size:13px;padding:5px 0;border-bottom:1px dashed #E0E4EA;display:flex;gap:8px;">
       <div style="min-width:20px;color:#888;">${i+1}.</div>
       <div style="flex:1;">${isPdfTpl(t) ? '📄' : '📎'} ${t.name} <span style="color:#888;font-size:11px;">(${owner})</span></div>
@@ -2504,10 +2570,15 @@ async function generateCGDocBundle() {
       try {
         const bytes = await fetch(t.fileUrl).then(r => r.arrayBuffer());
         const tplDoc = await PDFDocument.load(bytes);
-        const pages = await outDoc.copyPages(tplDoc, tplDoc.getPageIndices());
-        pages.forEach(p => outDoc.addPage(p));
-        addedPages += pages.length;
-        log.push(`✅ ${t.name} (${pages.length} หน้า)`);
+        const copies = Math.max(1, t.copies || 1);
+        let fileAdded = 0;
+        for (let c = 0; c < copies; c++) {
+          const pages = await outDoc.copyPages(tplDoc, tplDoc.getPageIndices());
+          pages.forEach(p => outDoc.addPage(p));
+          fileAdded += pages.length;
+        }
+        addedPages += fileAdded;
+        log.push(`✅ ${t.name} (${fileAdded} แผ่น${copies > 1 ? ` = ${tplDoc.getPageCount()}×${copies}` : ''})`);
       } catch (e) {
         log.push(`❌ ${t.name} — โหลดไม่สำเร็จ: ${e.message}`);
       }
